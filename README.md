@@ -91,7 +91,7 @@ or check on demand:
 
 ```bash
 just ps        # look for nominatim "(healthy)"
-just health    # curls the Nominatim /status endpoint
+just health    # checks all services (nominatim, elevation, api)
 ```
 
 Nominatim returns errors on its API until the import completes — that's

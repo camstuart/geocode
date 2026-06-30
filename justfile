@@ -47,9 +47,36 @@ wait:
     done
     @echo "Nominatim is healthy and ready."
 
-# Quick health check of the Nominatim API
+# Health check all services: nominatim, elevation, and the combined API
 health:
-    @curl -fsS "http://localhost:9080/status" && echo "  <- nominatim OK" || echo "nominatim not ready yet"
+    #!/usr/bin/env bash
+    set -uo pipefail
+    rc=0
+
+    # Nominatim: /status returns "OK" once the import has finished.
+    if curl -fsS --max-time 5 "http://localhost:9080/status" >/dev/null 2>&1; then
+        echo "  ✓ nominatim   ready (http://localhost:9080)"
+    else
+        echo "  ✗ nominatim   NOT ready (still importing, or down)"; rc=1
+    fi
+
+    # Elevation: POST a known point and expect a numeric elevation back.
+    elev=$(curl -fsS --max-time 65 -X POST "http://localhost:9000/" \
+        -H "Content-Type: application/json" -d '[[-33.8568,151.2153]]' 2>/dev/null)
+    if echo "$elev" | grep -Eq '^\[-?[0-9]'; then
+        echo "  ✓ elevation   ready (http://localhost:9000) -> $elev"
+    else
+        echo "  ✗ elevation   NOT ready (tiles missing, or down)"; rc=1
+    fi
+
+    # Combined API: /health liveness endpoint.
+    if curl -fsS --max-time 5 "http://localhost:9900/health" >/dev/null 2>&1; then
+        echo "  ✓ api         ready (http://localhost:9900)"
+    else
+        echo "  ✗ api         NOT ready (down, or waiting on nominatim)"; rc=1
+    fi
+
+    exit $rc
 
 # Follow logs for all services (or pass a service: `just logs nominatim`)
 logs service="":
