@@ -19,11 +19,49 @@ Everything runs via Docker Compose and is driven by a [`justfile`](https://githu
 - Docker + Docker Compose
 - [`just`](https://github.com/casey/just) (command runner)
 - `jq` (only for the smoke-test recipes; optional)
-- Disk + time for the first import: Nominatim downloads the Australia PBF
-  (~1 GB+) and imports it into PostgreSQL. This is a **one-time, long-running**
-  step.
-- Disk for elevation tiles: the Australia Skadi/SRTM tiles (~7 GB) are
-  downloaded once into a Docker volume (`just tiles`). Also a **one-time** step.
+- **Disk space — this stack is data-heavy.** The first run downloads several GB
+  and the Nominatim import expands to ~25 GB on disk. Read
+  [Data sizes & disk usage](#data-sizes--disk-usage) **before you start**, and
+  make sure Docker Desktop's virtual disk is big enough (see the note there) —
+  otherwise the import fails partway with "No space left on device".
+
+## Data sizes & disk usage
+
+These are the approximate amounts consumed for the **Australia** datasets (your
+mileage varies slightly as the upstream data grows). There are two distinct
+costs: one-time **network download**, and ongoing **on-disk** storage.
+
+| Item | Network download | On disk (persisted) | Notes |
+|------|------------------|---------------------|-------|
+| Nominatim — Australia PBF | ~0.9 GB | — | Transient; consumed during import. |
+| Nominatim — imported DB (`nominatim-data` volume) | — | **~25 GB** | The PostgreSQL database; the bulk of the footprint. |
+| Elevation — Australia Skadi tiles (`elevation-data` volume) | ~7.3 GB | **~7.3 GB** | 1800 `.hgt.gz` tiles. |
+| Docker images (nominatim, elevation, api) | ~2 GB | ~2 GB | Pulled/built once. |
+| `amazon/aws-cli` image (tile downloader) | ~0.45 GB | ~0.45 GB | One-off; safe to remove after `just tiles`. |
+| **Total** | **~10–11 GB** | **~35 GB** | Plus temporary import working space (below). |
+
+- **Peak during import is higher than the final ~35 GB.** osm2pgsql needs scratch
+  space while building the database, so the Docker disk should have **meaningful
+  headroom above 35 GB** during the first import — budget **~50 GB free**.
+- Check the live footprint any time: `just tiles-size` (elevation tiles) and
+  `docker system df` (overall Docker usage).
+
+> [!IMPORTANT]
+> **Docker Desktop: raise the virtual disk limit first.**
+> All of this data lives inside Docker Desktop's single virtual disk (a fixed-
+> size disk image, **separate from your Mac/Windows host disk**), and its default
+> is often too small for this stack — that's what causes a mid-import
+> "No space left on device" failure even when your real disk has plenty free.
+>
+> Before the first `just init`, set the disk image size to **at least 64 GB**
+> (recommended **80–100 GB** for comfortable headroom):
+>
+> **Docker Desktop → Settings → Resources → "Virtual disk limit" / "Disk image
+> size"** → drag the slider up → **Apply & restart**.
+>
+> (On Docker Engine / Linux without Docker Desktop there's no fixed virtual
+> disk — data uses the host filesystem directly — so just ensure the partition
+> backing `/var/lib/docker` has ~50 GB free.)
 
 ## Run order
 
