@@ -1,0 +1,64 @@
+# ─────────────────────────────────────────────────────────────────────────
+# Large data files — NEVER commit these. They are downloaded/generated locally
+# and can be tens of MB to hundreds of GB.
+#
+# Normally this data lives in Docker NAMED volumes (elevation-data,
+# nominatim-data), which sit outside this directory and aren't tracked by git
+# anyway. These rules are belt-and-braces in case anyone switches to bind
+# mounts (e.g. ./elevation-data) or downloads data into the repo.
+# ─────────────────────────────────────────────────────────────────────────
+
+# OpenStreetMap extracts (Nominatim import source)
+*.pbf
+*.osm
+*.osm.bz2
+*.osm.gz
+
+# Elevation tiles (Skadi / SRTM)
+*.hgt
+*.hgt.gz
+
+# Bind-mount data directories, if used instead of named volumes
+elevation-data/
+nominatim-data/
+*-data/
+data/
+
+# ─── Go (api/) ───────────────────────────────────────────────────────────
+# Compiled binaries / build output
+/api/api
+api/api
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Test & coverage artifacts
+*.test
+*.out
+coverage.*
+
+# Go workspace file
+go.work
+go.work.sum
+
+# ─── Logs & runtime noise ────────────────────────────────────────────────
+*.log
+
+# ─── Local environment / secrets ─────────────────────────────────────────
+.env
+.env.*
+!.env.example
+
+# ─── Editor / OS cruft ───────────────────────────────────────────────────
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+Thumbs.db
+*.swp
+*.swo
+.idea/
+.vscode/

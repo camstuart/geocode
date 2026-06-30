@@ -1,0 +1,121 @@
+services:
+  # --- Reverse geocoding (OSM/Nominatim, Australia) ---
+  nominatim:
+    container_name: nominatim
+    image: mediagis/nominatim:5.3
+    restart: unless-stopped
+    ports:
+      - "9080:8080"
+    environment:
+      PBF_URL: https://download.geofabrik.de/australia-oceania/australia-latest.osm.pbf
+      REPLICATION_URL: https://download.geofabrik.de/australia-oceania/australia-updates/
+      # UPDATE_MODE: continuous|once|catch-up|none (default: none — leave 'none' unless you want auto-updates)
+      IMPORT_WIKIPEDIA: "false" # speeds up first import a lot; set true later if result ranking matters to you
+      NOMINATIM_PASSWORD: password # local-only DB password; not used to query the API (API needs no auth)
+    volumes:
+      # Persists the imported DB — without this, every `docker compose down` wipes the import
+      # and the next `up` re-downloads + re-imports the whole PBF from scratch.
+      - nominatim-data:/var/lib/postgresql/16/main
+      # NOTE: no flatnode mount on purpose. The flatnode file is sized by the
+      # GLOBAL max OSM node id (~tens of GB), not by the extract size, so for a
+      # regional import like Australia it just wastes disk. It's only worth it
+      # for planet/continent-scale imports (Europe, North America).
+    shm_size: 1gb
+    healthcheck:
+      # /status returns HTTP 200 only once the import has finished and the DB is ready,
+      # so dependents can gate on `condition: service_healthy`.
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/status"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      # The first import can take a long time; don't report 'unhealthy' while it runs.
+      start_period: 6h
+
+  # --- Combined API (Go/Gin: reverse-geocode + elevation in one call) ---
+  api:
+    container_name: geocode-api
+    build: ./api
+    restart: unless-stopped
+    ports:
+      - "9900:9900"
+    environment:
+      PORT: "9900"
+      # Reach the other services by their compose service name on the internal
+      # network, using their CONTAINER ports (not the 9080/9000 host mappings).
+      NOMINATIM_URL: http://nominatim:8080
+      ELEVATION_URL: http://elevation:3000
+      # Per-upstream request timeouts. Elevation gets generous headroom because
+      # the first hit on a region fetches a cold SRTM tile from S3 (the in-memory
+      # cache makes subsequent calls fast). Nominatim is a quick local DB lookup.
+      NOMINATIM_TIMEOUT: 10s
+      ELEVATION_TIMEOUT: 60s
+    depends_on:
+      elevation:
+        condition: service_started
+      # Wait for the (long) Nominatim import to finish before the API starts,
+      # so /geocode doesn't 502 on a not-yet-ready DB.
+      nominatim:
+        condition: service_healthy
+
+  # --- Elevation (local Skadi SRTM tiles) ---
+  elevation:
+    container_name: elevation
+    image: racemap/elevation-service:v2.2.6
+    restart: unless-stopped
+    ports:
+      - "9000:3000"
+    environment:
+      # Serve tiles from the local volume (populated by `just tiles`) instead of
+      # streaming from S3 — no per-region cold fetch, fast and restart-safe.
+      # To revert to on-demand S3 streaming: set this to
+      #   s3://elevation-tiles-prod/skadi
+      # and remove the elevation-data volume mount below.
+      TILE_SET_PATH: /app/data
+      TILE_SET_CACHE: "256" # bump this up since you're bulk-processing — more tiles stay warm in memory
+      MAX_TOKIO_THREADS: "4" # tune to your CPU core count
+      MAX_CONCURRENT_HANDLERS: "200"
+      MAX_PARALLEL_PROCESSING: "100"
+    volumes:
+      - elevation-data:/app/data
+    # The image ships a healthcheck that probes `GET /status`, but the Rust
+    # rewrite of elevation-service has no /status route (it only answers
+    # `POST /`), so that check fails forever even though the service is healthy.
+    # Override it with a plain TCP liveness probe (bash /dev/tcp; the image has
+    # no curl/wget), which just confirms the server is accepting connections.
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/localhost/3000'"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+
+  # --- One-off: download the Australia Skadi tiles into the elevation volume ---
+  # Not started by `up` (profile-gated). Run via `just tiles`. The full global
+  # tile set is ~200 GB; this pulls only Australia's bounding box (~7 GB).
+  tile-downloader:
+    image: amazon/aws-cli:latest
+    profiles: ["tools"]
+    volumes:
+      - elevation-data:/data
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        set -euo pipefail
+        # Skadi tiles are named by their SW corner: S<lat>/S<lat>E<lon>.hgt.gz.
+        # Australia: latitudes S09..S44, longitudes E110..E159 (a superset of the
+        # mainland + Tasmania + Torres Strait; ocean tiles simply don't exist and
+        # are skipped). External territories (Christmas, Cocos, Norfolk, etc.) are
+        # outside this box — add their tiles by hand if you need them.
+        includes=(--exclude "*")
+        for lat in $$(seq -w 9 44); do
+          includes+=(--include "S$${lat}/S$${lat}E1[1-5][0-9].hgt.gz")
+        done
+        echo "Syncing Australia Skadi tiles into the elevation volume..."
+        aws s3 sync --no-sign-request \
+          s3://elevation-tiles-prod/skadi/ /data/ "$${includes[@]}"
+        echo "Done. Tiles on disk: $$(find /data -name '*.hgt.gz' | wc -l)"
+        du -sh /data
+
+volumes:
+  nominatim-data:
+  elevation-data:
